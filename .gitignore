@@ -4,6 +4,7 @@
 build/
 .flutter-plugins
 .flutter-plugins-dependencies
+.flutter-plugins-dependencies
 .metadata
 android/.gradle/
 android/local.properties

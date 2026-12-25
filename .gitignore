@@ -1,0 +1,24 @@
+.dart_tool/
+.packages
+.pub/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.flutter-plugins-dependencies
+.metadata
+android/.gradle/
+android/local.properties
+android/**/build/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.temp
+
+# Android release signing credentials
+key.properties
+*.jks
+*.keystore

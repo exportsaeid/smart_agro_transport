@@ -9,34 +9,33 @@ import 'package:archive/archive_io.dart';
 import 'package:mailer/mailer.dart';
 import 'package:mailer/smtp_server.dart';
 import 'package:sqflite/sqflite.dart';
-import '../database/database_helper.dart';
+
+@pragma('vm:entry-point')
+void backupCallbackDispatcher() {
+  Workmanager().executeTask((task, inputData) async {
+    if (task == BackupScheduler.taskName) {
+      return BackupScheduler.performScheduledBackup();
+    }
+    return true;
+  });
+}
 
 class BackupScheduler {
-  static const String _taskName = 'backupTask';
+  static const String taskName = 'backupTask';
+  static const String onceTaskName = 'backupTask_once';
   static bool _initialized = false;
 
   static Future<void> initialize() async {
     if (_initialized) return;
     try {
       await Workmanager().initialize(
-        callbackDispatcher,
-        isInDebugMode: false,
+        backupCallbackDispatcher,
       );
       _initialized = true;
       print('✅ Workmanager initialized');
     } catch (e) {
       print('⚠️ Workmanager initialize failed: $e');
     }
-  }
-
-  @pragma('vm:entry-point')
-  static void callbackDispatcher() {
-    Workmanager().executeTask((task, inputData) async {
-      if (task == _taskName) {
-        await _performBackup();
-      }
-      return Future.value(true);
-    });
   }
 
   static Future<void> scheduleCustomBackup({
@@ -53,7 +52,8 @@ class BackupScheduler {
 
     if (!enabled || email.isEmpty || !email.contains('@')) {
       try {
-        await Workmanager().cancelByUniqueName(_taskName);
+        await Workmanager().cancelByUniqueName(taskName);
+        await Workmanager().cancelByUniqueName(onceTaskName);
       } catch (_) {}
       return;
     }
@@ -61,6 +61,9 @@ class BackupScheduler {
     if (!_initialized) {
       await initialize();
     }
+
+    await Workmanager().cancelByUniqueName(taskName);
+    await Workmanager().cancelByUniqueName(onceTaskName);
 
     final now = DateTime.now();
     final timeParts = time.split(':');
@@ -73,40 +76,25 @@ class BackupScheduler {
     }
 
     final initialDelay = scheduledTime.difference(now).inSeconds;
-    final frequency = Duration(days: intervalDays < 1 ? 1 : intervalDays);
-
     try {
-      await Workmanager().registerPeriodicTask(
-        _taskName,
-        _taskName,
-        frequency: frequency,
+      await Workmanager().registerOneOffTask(
+        onceTaskName,
+        taskName,
         initialDelay: Duration(seconds: initialDelay > 0 ? initialDelay : 60),
         constraints: Constraints(
           networkType: NetworkType.connected,
           requiresBatteryNotLow: false,
         ),
-        // ✅ اصلاح شده برای workmanager 0.10+
-        existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
+        existingWorkPolicy: ExistingWorkPolicy.replace,
       );
       print('📅 بکاپ زمان‌بندی شد: هر $intervalDays روز در ساعت $time');
     } catch (e) {
       print('⚠️ خطا در زمان‌بندی Workmanager: $e');
-      try {
-        await Workmanager().registerOneOffTask(
-          '${_taskName}_once',
-          _taskName,
-          initialDelay: Duration(seconds: initialDelay > 0 ? initialDelay : 60),
-          constraints: Constraints(networkType: NetworkType.connected),
-          existingWorkPolicy: ExistingWorkPolicy.replace,
-        );
-        print('📅 بکاپ یک‌باره زمان‌بندی شد (fallback)');
-      } catch (e2) {
-        print('⚠️ fallback هم ناموفق: $e2');
-      }
     }
   }
 
-  static Future<void> _performBackup() async {
+  static Future<bool> performScheduledBackup() async {
+    var sent = false;
     try {
       print('📦 شروع بکاپ خودکار...');
       final prefs = await SharedPreferences.getInstance();
@@ -114,23 +102,62 @@ class BackupScheduler {
 
       if (email.isEmpty || !email.contains('@')) {
         print('❌ ایمیل تنظیم نشده است');
-        return;
+      } else {
+        final zipPath = await _createBackupZip();
+        if (zipPath == null) {
+          print('❌ ایجاد فایل بکاپ ناموفق');
+        } else {
+          final result = await _sendBackupEmail(File(zipPath), email);
+          print('📧 نتیجه ارسال: $result');
+          sent = result.startsWith('✅');
+
+          try {
+            await File(zipPath).delete();
+          } catch (_) {}
+        }
       }
-
-      final zipPath = await _createBackupZip();
-      if (zipPath == null) {
-        print('❌ ایجاد فایل بکاپ ناموفق');
-        return;
-      }
-
-      final result = await _sendBackupEmail(File(zipPath), email);
-      print('📧 نتیجه ارسال: $result');
-
-      try {
-        await File(zipPath).delete();
-      } catch (_) {}
     } catch (e) {
       print('❌ خطا در بکاپ خودکار: $e');
+    } finally {
+      await _scheduleNextBackup();
+    }
+    return sent;
+  }
+
+  static Future<void> _scheduleNextBackup() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final enabled = prefs.getBool('backup_enabled') ?? false;
+      final email = prefs.getString('backup_email') ?? '';
+      if (!enabled || !email.contains('@')) return;
+
+      final time = prefs.getString('backup_time') ?? '02:30';
+      final timeParts = time.split(':');
+      final hour = int.tryParse(timeParts[0]) ?? 2;
+      final minute = timeParts.length > 1
+          ? int.tryParse(timeParts[1]) ?? 30
+          : 30;
+      final intervalDays =
+          prefs.getInt('backup_interval_days') ?? prefs.getInt('backupDays') ?? 7;
+      final now = DateTime.now();
+      var nextRun = DateTime(now.year, now.month, now.day, hour, minute);
+      while (!nextRun.isAfter(now)) {
+        nextRun = nextRun.add(Duration(days: intervalDays < 1 ? 1 : intervalDays));
+      }
+
+      await Workmanager().registerOneOffTask(
+        onceTaskName,
+        taskName,
+        initialDelay: nextRun.difference(now),
+        constraints: Constraints(
+          networkType: NetworkType.connected,
+          requiresBatteryNotLow: false,
+        ),
+        existingWorkPolicy: ExistingWorkPolicy.append,
+      );
+      print('📅 اجرای بعدی بکاپ ثبت شد: ${nextRun.toIso8601String()}');
+    } catch (e) {
+      print('⚠️ ثبت اجرای بعدی بکاپ ناموفق بود: $e');
     }
   }
 
@@ -420,8 +447,8 @@ class BackupScheduler {
 
   static Future<void> cancelBackup() async {
     try {
-      await Workmanager().cancelByUniqueName(_taskName);
-      await Workmanager().cancelByUniqueName('${_taskName}_once');
+      await Workmanager().cancelByUniqueName(taskName);
+      await Workmanager().cancelByUniqueName(onceTaskName);
       print('⏹️ زمان‌بندی بکاپ لغو شد');
     } catch (e) {
       print('⚠️ خطا در لغو زمان‌بندی: $e');

@@ -1,5 +1,7 @@
 import java.io.FileInputStream
 import java.util.Properties
+import com.android.build.api.dsl.ApplicationExtension
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -14,7 +16,7 @@ if (releaseKeyPropertiesFile.exists()) {
     FileInputStream(releaseKeyPropertiesFile).use { releaseKeyProperties.load(it) }
 }
 
-android {
+configure<ApplicationExtension> {
     namespace = "com.example.smart_agro_transport"
     compileSdk = 36
     ndkVersion = "28.2.13676358"
@@ -23,10 +25,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
         isCoreLibraryDesugaringEnabled = true
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
     }
 
     defaultConfig {
@@ -64,6 +62,12 @@ android {
         debug {
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
